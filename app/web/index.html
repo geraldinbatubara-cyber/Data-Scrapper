@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BPS Data Scrapper</title>
+  <style>
+    :root { color-scheme: light; --ink:#172033; --muted:#657087; --blue:#0f62fe; --line:#dce2ea; --bg:#f4f7fb; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:Inter,Segoe UI,sans-serif; color:var(--ink); background:var(--bg); }
+    header { padding:40px max(24px, calc((100vw - 1180px)/2)); background:#081a33; color:white; }
+    header p { color:#b9c9df; max-width:720px; }
+    main { max-width:1180px; margin:28px auto; padding:0 24px 48px; }
+    .panel { background:white; border:1px solid var(--line); border-radius:14px; padding:22px; box-shadow:0 8px 30px #1720330d; }
+    .form { display:grid; grid-template-columns:160px 1fr 140px; gap:12px; }
+    input,button { min-height:44px; border-radius:8px; border:1px solid var(--line); padding:0 13px; font:inherit; }
+    button { border:0; background:var(--blue); color:white; font-weight:650; cursor:pointer; }
+    button.secondary { background:#e9efff; color:#174ea6; }
+    .actions { display:flex; gap:10px; margin-top:14px; }
+    .status { min-height:24px; margin:14px 0; color:var(--muted); }
+    .table-wrap { overflow:auto; max-height:560px; border:1px solid var(--line); border-radius:10px; }
+    table { border-collapse:collapse; width:100%; font-size:14px; }
+    th,td { padding:10px 12px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+    th { position:sticky; top:0; background:#edf3ff; z-index:1; }
+    .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin:18px 0; }
+    .card { border:1px solid var(--line); border-radius:10px; padding:15px; }
+    .card strong { display:block; font-size:22px; }
+    @media(max-width:760px){ .form,.cards{grid-template-columns:1fr} }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>BPS Data Scrapper</h1>
+    <p>Temukan tabel statistik BPS, ubah struktur tabel menjadi dataset yang lebih bersih, lalu ekspor hasilnya sebagai CSV.</p>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>Cari tabel statistik</h2>
+      <div class="form">
+        <input id="domain" value="0000" maxlength="4" aria-label="Kode domain">
+        <input id="keyword" placeholder="Contoh: penduduk, inflasi, kemiskinan" aria-label="Kata kunci">
+        <button id="search">Cari tabel</button>
+      </div>
+      <div class="status" id="status">Memeriksa konfigurasi API...</div>
+      <div class="table-wrap"><table id="result"></table></div>
+    </section>
+
+    <section class="panel" id="previewPanel" style="margin-top:20px;display:none">
+      <h2 id="previewTitle">Preview dataset</h2>
+      <div class="cards">
+        <div class="card"><span>Jumlah baris</span><strong id="rowCount">0</strong></div>
+        <div class="card"><span>Jumlah kolom</span><strong id="columnCount">0</strong></div>
+        <div class="card"><span>Status</span><strong>Siap</strong></div>
+      </div>
+      <div class="actions"><button class="secondary" id="download">Unduh CSV</button></div>
+      <div class="table-wrap" style="margin-top:14px"><table id="preview"></table></div>
+    </section>
+  </main>
+  <script>
+    let currentDataset = null;
+    const status = document.querySelector('#status');
+    const result = document.querySelector('#result');
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
+    }
+    function listData(payload) {
+      return Array.isArray(payload.data) && Array.isArray(payload.data[1]) ? payload.data[1] : [];
+    }
+    function tableId(item) { return item.table_id ?? item.id ?? item.tabel_id; }
+
+    async function checkHealth() {
+      const health = await fetch('/api/health').then(r => r.json());
+      status.textContent = health.bps_api_key_configured
+        ? 'API key terkonfigurasi. Masukkan kata kunci untuk mulai.'
+        : 'BPS_API_KEY belum tersedia. Salin .env.example menjadi .env dan isi API key.';
+    }
+
+    document.querySelector('#search').addEventListener('click', async () => {
+      const domain = document.querySelector('#domain').value.trim();
+      const keyword = document.querySelector('#keyword').value.trim();
+      status.textContent = 'Mengambil daftar tabel dari BPS...';
+      result.innerHTML = '';
+      try {
+        const url = `/api/static-tables?domain=${encodeURIComponent(domain)}&keyword=${encodeURIComponent(keyword)}`;
+        const response = await fetch(url);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || 'Permintaan gagal');
+        const items = listData(payload);
+        result.innerHTML = `<thead><tr><th>ID</th><th>Judul tabel</th><th>Diperbarui</th><th></th></tr></thead><tbody>${items.map(item => `
+          <tr><td>${escapeHtml(tableId(item))}</td><td>${escapeHtml(item.title)}</td><td>${escapeHtml(item.updt_date ?? item.update_date)}</td>
+          <td><button onclick="previewTable(${Number(tableId(item))}, '${escapeHtml(domain)}')">Olah</button></td></tr>`).join('')}</tbody>`;
+        status.textContent = `${items.length} tabel ditemukan pada halaman ini.`;
+      } catch (error) { status.textContent = error.message; }
+    });
+
+    async function previewTable(id, domain) {
+      status.textContent = `Mengolah tabel ${id}...`;
+      try {
+        const response = await fetch(`/api/static-tables/${id}?domain=${encodeURIComponent(domain)}`);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || 'Permintaan gagal');
+        currentDataset = payload.dataset;
+        document.querySelector('#previewPanel').style.display = 'block';
+        document.querySelector('#previewTitle').textContent = payload.source.title || 'Preview dataset';
+        document.querySelector('#rowCount').textContent = currentDataset.row_count;
+        document.querySelector('#columnCount').textContent = currentDataset.columns.length;
+        const rows = currentDataset.rows.slice(0, 100);
+        document.querySelector('#preview').innerHTML = `<thead><tr>${currentDataset.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${currentDataset.columns.map(c => `<td>${escapeHtml(row[c])}</td>`).join('')}</tr>`).join('')}</tbody>`;
+        status.textContent = `Tabel ${id} berhasil dinormalisasi.`;
+        document.querySelector('#previewPanel').scrollIntoView({behavior:'smooth'});
+      } catch (error) { status.textContent = error.message; }
+    }
+
+    document.querySelector('#download').addEventListener('click', async () => {
+      if (!currentDataset) return;
+      const response = await fetch('/api/export/csv', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(currentDataset)});
+      const blob = await response.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob); link.download = 'bps_dataset.csv'; link.click();
+      URL.revokeObjectURL(link.href);
+    });
+    checkHealth().catch(error => status.textContent = error.message);
+  </script>
+</body>
+</html>
+
